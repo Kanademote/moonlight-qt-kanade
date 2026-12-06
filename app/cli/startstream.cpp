@@ -178,7 +178,8 @@ public:
                     return;
                 }
                 m_State = StateStartSession;
-                emit q->sessionCreated(app.name, new Session(m_Computer, app, m_Preferences));
+                NvApp selectedApp = app;
+                emit q->sessionCreated(app.name, new Session(m_Computer, selectedApp, m_Preferences));
                 return;
             }
         }
