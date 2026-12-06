@@ -1,4 +1,5 @@
 #include "session.h"
+#include "cli/rustdeskloopback.h"
 #include "videocallbacks.h"
 #include "clipboardhelperclient.h"
 #include "filemappingclient.h"
@@ -575,7 +576,9 @@ void Session::clStageFailed(int stage, int errorCode)
 {
     // Perform the port test now, while we're on the async connection thread and not blocking the UI.
     unsigned int portFlags = LiGetPortFlagsFromStage(stage);
-    s_ActiveSession->m_PortTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
+    if (!rustDeskLoopbackPort()) {
+        s_ActiveSession->m_PortTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
+    }
 
     char failingPorts[128];
     LiStringifyPortFlags(portFlags, ", ", failingPorts, sizeof(failingPorts));
@@ -591,7 +594,9 @@ void Session::clStageFailed(int stage, int errorCode)
 void Session::clConnectionTerminated(int errorCode)
 {
     unsigned int portFlags = LiGetPortFlagsFromTerminationErrorCode(errorCode);
-    s_ActiveSession->m_PortTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
+    if (!rustDeskLoopbackPort()) {
+        s_ActiveSession->m_PortTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
+    }
 
     // Decide whether this looks like a transient network interruption that we
     // should try to silently reconnect from, rather than tearing down the
@@ -1456,7 +1461,7 @@ void Session::enumerateRemoteUsb()
 
 void Session::startRemoteUsb(const QString &deviceId)
 {
-    if (!m_Preferences->usbForwardingEnabled || deviceId.isEmpty()) {
+    if (rustDeskLoopbackPort() || !m_Preferences->usbForwardingEnabled || deviceId.isEmpty()) {
         return;
     }
     if (m_UsbTunnel != nullptr || m_UsbCapabilityPending) {
@@ -2420,7 +2425,7 @@ private:
     {
         // Only quit the running app if our session terminated gracefully
         bool shouldQuit =
-                !m_Session->m_UnexpectedTermination &&
+                !rustDeskLoopbackPort() && !m_Session->m_UnexpectedTermination &&
                 m_Session->m_Preferences->quitAppAfter;
 
         // Notify the UI
@@ -3508,7 +3513,7 @@ void Session::startSunshineAbr()
 {
     m_SunshineAbrEnabled = false;
 
-    if (!m_Preferences->enableSunshineAbr || !m_Computer) {
+    if (rustDeskLoopbackPort() || !m_Preferences->enableSunshineAbr || !m_Computer) {
         return;
     }
 
@@ -3591,6 +3596,10 @@ void Session::stopSunshineAbr()
 
 void Session::startFileMappingUxProbe()
 {
+    if (rustDeskLoopbackPort()) {
+        return;
+    }
+
     appendFileMappingDiagnostic(
             QStringLiteral("ux_probe.request"),
             QStringLiteral("current_state=%1").arg(fileMappingStateName(m_FileMappingState)),
@@ -3675,6 +3684,10 @@ void Session::processFileMappingUxProbeResult()
 
 void Session::startFileMappingMount()
 {
+    if (rustDeskLoopbackPort()) {
+        return;
+    }
+
     appendFileMappingDiagnostic(
             QStringLiteral("mount.request"),
             QStringLiteral("current_state=%1 existing_task=%2 mount_path=%3")
@@ -3824,6 +3837,10 @@ void Session::cleanupFileMappingMount()
 
 void Session::startFileMappingSmokeProbe()
 {
+    if (rustDeskLoopbackPort()) {
+        return;
+    }
+
     if (qEnvironmentVariableIntValue("MOONLIGHT_FILE_MAPPING_SMOKE") == 0) {
         return;
     }
@@ -4381,6 +4398,10 @@ bool Session::startConnectionAsync()
     }
 
     HostConnectionInfoSnapshot hostConnectionInfo = captureHostConnectionInfoSnapshot(m_Computer);
+    if (rustDeskLoopbackPort() && hostConnectionInfo.address != QStringLiteral("127.0.0.1")) {
+        emit displayLaunchError(tr("Unexpected RustDesk streaming address"));
+        return false;
+    }
     const bool resumingSession = hostConnectionInfo.currentGameId != 0;
 
     QString rtspSessionUrl;
@@ -4488,7 +4509,11 @@ bool Session::startConnectionAsync()
     PreparedServerInformation preparedHostInfo;
     prepareServerInformation(hostConnectionInfo, rtspSessionUrl, &preparedHostInfo);
 
-    if (m_Preferences->packetSize != 0) {
+    if (rustDeskLoopbackPort()) {
+        m_StreamConfig.streamingRemotely = STREAM_CFG_LOCAL;
+        m_StreamConfig.packetSize = 1392;
+    }
+    else if (m_Preferences->packetSize != 0) {
         // Override default packet size and remote streaming detection
         // NB: Using STREAM_CFG_AUTO will cap our packet size at 1024 for remote hosts.
         m_StreamConfig.streamingRemotely = STREAM_CFG_LOCAL;
@@ -4617,7 +4642,7 @@ void Session::start()
     // Construct the clipboard sync helper process before the control receive
     // thread can possibly invoke clClipboardData(). Host frames are queued by
     // ClipboardHelperClient and flushed from the SDL loop.
-    if (m_ClipboardHelper == nullptr) {
+    if (!rustDeskLoopbackPort() && m_ClipboardHelper == nullptr) {
         m_ClipboardHelper = new ClipboardHelperClient(m_Computer, this);
         m_ClipboardHelper->start();
     }
@@ -6209,7 +6234,7 @@ DispatchDeferredCleanup:
 #ifndef STEAM_LINK
 void Session::startMicrophone()
 {
-    if (!m_MicStream) {
+    if (!rustDeskLoopbackPort() && !m_MicStream) {
         m_MicStream = new MicStream(this);
         if (!m_MicStream->start()) {
             delete m_MicStream;

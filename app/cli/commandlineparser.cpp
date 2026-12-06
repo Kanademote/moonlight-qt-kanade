@@ -1,7 +1,10 @@
 #include "commandlineparser.h"
+#include "rustdeskloopback.h"
 
 #include <QCommandLineParser>
 #include <QRegularExpression>
+#include <QHostAddress>
+#include <QTextStream>
 
 #if defined(Q_OS_WIN)
 #include <qt_windows.h>
@@ -10,6 +13,53 @@
 static bool inRange(int value, int min, int max)
 {
     return value >= min && value <= max;
+}
+
+int rustDeskLoopbackPreflight(int argc, char* argv[])
+{
+    QStringList args;
+    for (int i = 1; i < argc; ++i) {
+        args.append(QString::fromLocal8Bit(argv[i]));
+    }
+
+    if (args.size() == 1 && args.first() == QStringLiteral("--rustdesk-loopback-capabilities")) {
+        QTextStream(stdout) << "RUSTDESK_LOOPBACK_CAPABILITIES_V1\n";
+        return 0;
+    }
+
+    const int flagIndex = args.indexOf(QStringLiteral("--rustdesk-loopback"));
+    if (flagIndex < 0) {
+        return 0;
+    }
+
+    auto reject = [](const QString& reason) {
+        QTextStream(stderr) << "RustDesk loopback: " << reason << Qt::endl;
+        return 2;
+    };
+    if (flagIndex != 0 || args.size() < 3) {
+        return reject(QStringLiteral("unsupported loopback arguments"));
+    }
+
+    const QString action = args.at(1);
+    const QString endpoint = args.at(2);
+    if (endpoint != QStringLiteral("127.0.0.1:49000")) {
+        return reject(QStringLiteral("expected 127.0.0.1:49000"));
+    }
+    if (action == QStringLiteral("pair")) {
+        if (args.size() != 3) {
+            return reject(QStringLiteral("expected pair 127.0.0.1:<port>"));
+        }
+    }
+    else if (action == QStringLiteral("stream")) {
+        if (args.size() != 4 || args.at(3) != QStringLiteral("Desktop")) {
+            return reject(QStringLiteral("expected stream 127.0.0.1:<port> Desktop"));
+        }
+    }
+    else {
+        return reject(QStringLiteral("unsupported loopback arguments"));
+    }
+    setRustDeskLoopbackPort(49000);
+    return 0;
 }
 
 // This method returns key's value from QMap where the key is a QString.
@@ -147,12 +197,47 @@ bool GlobalCommandLineParser::disableGamepadUiNavigation() const
     return m_DisableGamepadUiNavigation;
 }
 
+QString GlobalCommandLineParser::rustDeskLoopbackError() const
+{
+    return m_RustDeskLoopbackError;
+}
+
+QString GlobalCommandLineParser::rustDeskLoopbackHost() const
+{
+    return m_RustDeskLoopbackHost;
+}
+
+int GlobalCommandLineParser::rustDeskLoopbackPort() const
+{
+    return ::rustDeskLoopbackPort();
+}
+
+QString GlobalCommandLineParser::rustDeskLoopbackAction() const
+{
+    return m_RustDeskLoopbackAction;
+}
+
 GlobalCommandLineParser::~GlobalCommandLineParser()
 {
 }
 
 GlobalCommandLineParser::ParseResult GlobalCommandLineParser::parse(const QStringList &args)
 {
+    if (::rustDeskLoopbackPort() != 0) {
+        if (args.size() == 4 && args.at(1) == QStringLiteral("--rustdesk-loopback") && args.at(2) == QStringLiteral("pair")) {
+            m_RustDeskLoopbackHost = QStringLiteral("127.0.0.1:%1").arg(::rustDeskLoopbackPort());
+            m_RustDeskLoopbackAction = QStringLiteral("pair");
+            return RustDeskLoopbackPairRequested;
+        }
+        if (args.size() == 5 && args.at(1) == QStringLiteral("--rustdesk-loopback") && args.at(2) == QStringLiteral("stream") && args.at(4) == QStringLiteral("Desktop")) {
+            m_RustDeskLoopbackHost = QStringLiteral("127.0.0.1:%1").arg(::rustDeskLoopbackPort());
+            m_RustDeskLoopbackAction = QStringLiteral("stream");
+            return RustDeskLoopbackStreamRequested;
+        }
+        m_RustDeskLoopbackError = QStringLiteral("invalid isolated CLI arguments");
+        return NormalStartRequested;
+    }
+
     CommandLineParser parser;
     parser.setupCommonOptions();
     parser.setApplicationDescription(

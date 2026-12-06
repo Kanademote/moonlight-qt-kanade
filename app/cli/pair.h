@@ -25,6 +25,7 @@ public:
     ~Launcher();
     Q_INVOKABLE void execute(ComputerManager *manager);
     Q_INVOKABLE bool isExecuted() const;
+    bool succeeded() const;
 
 signals:
     void searchingComputer();

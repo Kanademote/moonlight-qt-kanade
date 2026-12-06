@@ -1,0 +1,94 @@
+name: RustDesk isolated loopback player (Windows x64)
+on:
+  push:
+    branches: [feat/loopback-gamestream]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rustdesk-loopback-player-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows-x64:
+    if: github.ref == 'refs/heads/feat/loopback-gamestream'
+    runs-on: windows-2022
+    timeout-minutes: 100
+    env:
+      LINK: /INCREMENTAL:NO
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          submodules: 'recursive'
+          fetch-depth: 0
+
+      - name: Resolve artifact version
+        id: version
+        shell: pwsh
+        run: |
+          $version = python scripts/derive-version.py --field artifact
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Set up Windows build environment
+        uses: ./.github/actions/setup-windows
+        with:
+          arch: x64
+
+      - name: Build x64 binaries (Windows)
+        shell: cmd
+        env:
+          CI_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set "PATH=%QT_ROOT_DIR%\bin;%GITHUB_WORKSPACE%\scripts;%PATH%"
+          call scripts\build-arch.bat Release x64
+
+      - name: Check isolated player package
+        shell: pwsh
+        run: |
+          $dir = 'build/deploy-x64-release'
+          foreach ($name in @('Moonlight.exe','portable.dat')) {
+            if (!(Test-Path (Join-Path $dir $name) -PathType Leaf)) { throw "Missing $name" }
+          }
+          $bytes = [IO.File]::ReadAllBytes((Resolve-Path (Join-Path $dir 'Moonlight.exe')))
+          if (![Text.Encoding]::ASCII.GetString($bytes).Contains('RUSTDESK_LOOPBACK_CAPABILITIES_V1')) { throw 'Isolation capability is missing' }
+      - name: Exercise headless capability and invalid isolated invocations
+        shell: pwsh
+        run: |
+          $testRoot = Join-Path $env:RUNNER_TEMP 'isolated-player-smoke'
+          Copy-Item -LiteralPath 'build/deploy-x64-release' -Destination $testRoot -Recurse
+          $exe = Join-Path $testRoot 'Moonlight.exe'
+          function Invoke-Isolated([string[]]$Argv, [int]$Expected) {
+            $psi = [Diagnostics.ProcessStartInfo]::new($exe)
+            $psi.WorkingDirectory = Split-Path $exe
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            foreach ($value in $Argv) { $psi.ArgumentList.Add($value) }
+            $child = [Diagnostics.Process]::Start($psi)
+            try {
+              $out = $child.StandardOutput.ReadToEndAsync()
+              $err = $child.StandardError.ReadToEndAsync()
+              if (!$child.WaitForExit(10000)) { $child.Kill($true); throw 'Headless player did not exit' }
+              if ($child.ExitCode -ne $Expected) { throw "Unexpected exit $($child.ExitCode); expected $Expected" }
+              if ($Expected -eq 0) {
+                if ($out.Result -cnotmatch '\ARUSTDESK_LOOPBACK_CAPABILITIES_V1\r?\n\z') { throw 'Incorrect capability response' }
+              } elseif ($Expected -eq 2 -and ($out.Result.Length -ne 0 -or !$err.Result.StartsWith('RustDesk loopback: '))) {
+                throw 'Isolated command was not rejected by the argument validator'
+              }
+            } finally { $child.Dispose() }
+          }
+          Invoke-Isolated @('--rustdesk-loopback-capabilities') 0
+          Invoke-Isolated @('--rustdesk-loopback','pair','127.0.0.2:49000') 2
+          Invoke-Isolated @('--rustdesk-loopback','pair','127.0.0.1:47989') 2
+          Invoke-Isolated @('--rustdesk-loopback','pair','127.0.0.1:49000','extra') 2
+          Invoke-Isolated @('--rustdesk-loopback','stream','127.0.0.1:49000','NotDesktop') 2
+          # A valid stream invocation with no pairing must not fall through to the ordinary host UI.
+          $env:QT_QUICK_BACKEND = 'software'
+          Invoke-Isolated @('--rustdesk-loopback','stream','127.0.0.1:49000','Desktop') 1
+      - uses: actions/upload-artifact@v6
+        with:
+          name: moonlight-rustdesk-loopback-x64
+          path: build/deploy-x64-release/
+          if-no-files-found: error
+          retention-days: 14

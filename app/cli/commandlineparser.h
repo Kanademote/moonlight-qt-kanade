@@ -5,6 +5,8 @@
 #include <QMap>
 #include <QString>
 
+int rustDeskLoopbackPreflight(int argc, char* argv[]);
+
 class GlobalCommandLineParser
 {
 public:
@@ -14,6 +16,8 @@ public:
         QuitRequested,
         PairRequested,
         ListRequested,
+        RustDeskLoopbackPairRequested,
+        RustDeskLoopbackStreamRequested,
     };
 
     GlobalCommandLineParser();
@@ -23,9 +27,16 @@ public:
 
     // True when this process was started with --disable-ui-gamepad.
     bool disableGamepadUiNavigation() const;
+    QString rustDeskLoopbackError() const;
+    QString rustDeskLoopbackHost() const;
+    int rustDeskLoopbackPort() const;
+    QString rustDeskLoopbackAction() const;
 
 private:
     bool m_DisableGamepadUiNavigation;
+    QString m_RustDeskLoopbackError;
+    QString m_RustDeskLoopbackHost;
+    QString m_RustDeskLoopbackAction;
 };
 
 class QuitCommandLineParser

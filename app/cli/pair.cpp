@@ -1,4 +1,5 @@
 #include "pair.h"
+#include "rustdeskloopback.h"
 
 #include "backend/computermanager.h"
 #include "backend/computerseeker.h"
@@ -62,6 +63,23 @@ public:
                     m_PredefinedPin = m_ComputerManager->generatePinString();
                 }
 
+                if (rustDeskLoopbackPort() == 49000) {
+                    emit q->searchingComputer();
+                    QTimer::singleShot(0, q, [this, q] {
+                        m_Computer = m_ComputerManager->isRustDeskLoopback()
+                            ? m_ComputerManager->rustDeskLoopbackHost() : nullptr;
+                        if (!m_Computer) {
+                            m_State = StateFailure;
+                            emit q->failed(QObject::tr("Failed to connect to the local RustDesk streaming host."));
+                            QCoreApplication::exit(1);
+                        }
+                        else {
+                            q->onComputerFound(m_Computer);
+                        }
+                    });
+                    break;
+                }
+
                 m_ComputerSeeker = new ComputerSeeker(m_ComputerManager, m_ComputerName, q);
                 q->connect(m_ComputerSeeker, &ComputerSeeker::computerFound,
                            q, &Launcher::onComputerFound);
@@ -79,6 +97,9 @@ public:
                     m_State = StateFailure;
                     QString msg = QObject::tr("%1 is already paired").arg(event.computer->name);
                     emit q->failed(msg);
+                    if (rustDeskLoopbackPort() == 49000) {
+                        QCoreApplication::exit(1);
+                    }
                 }
                 else {
                     Q_ASSERT(!m_PredefinedPin.isEmpty());
@@ -92,6 +113,17 @@ public:
         // Occurs when pairing operation completes
         case Event::PairingCompleted:
             if (m_State == StatePairing) {
+                if (rustDeskLoopbackPort() == 49000) {
+                    if (event.computer != m_Computer) {
+                        break;
+                    }
+                    // RustDesk waits for the child exit status, not a QML confirmation dialog.
+                    const bool paired = event.errorMessage.isEmpty();
+                    m_State = paired ? StateComplete : StateFailure;
+                    QCoreApplication::exit(paired ? 0 : 1);
+                    break;
+                }
+
                 if (event.errorMessage.isEmpty()) {
                     m_State = StateComplete;
                     emit q->success();
@@ -152,6 +184,12 @@ bool Launcher::isExecuted() const
 {
     Q_D(const Launcher);
     return d->m_State != StateInit;
+}
+
+bool Launcher::succeeded() const
+{
+    Q_D(const Launcher);
+    return d->m_State == StateComplete;
 }
 
 void Launcher::onComputerFound(NvComputer *computer)

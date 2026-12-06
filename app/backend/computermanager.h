@@ -219,6 +219,9 @@ class ComputerManager : public QObject
 public:
     explicit ComputerManager(StreamingPreferences* prefs);
 
+    NvComputer* rustDeskLoopbackHost() const { return m_RustDeskLoopbackHost; }
+    bool isRustDeskLoopback() const { return m_RustDeskLoopback; }
+
     virtual ~ComputerManager();
 
     Q_INVOKABLE void startPolling();
@@ -270,6 +273,8 @@ private:
     void startPollingComputer(NvComputer* computer);
 
     StreamingPreferences* m_Prefs;
+    bool m_RustDeskLoopback = false;
+    NvComputer* m_RustDeskLoopbackHost = nullptr;
     int m_PollingRef;
     QReadWriteLock m_Lock;
     QMap<QString, NvComputer*> m_KnownHosts;

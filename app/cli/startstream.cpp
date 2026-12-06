@@ -1,4 +1,5 @@
 #include "startstream.h"
+#include "rustdeskloopback.h"
 #include "backend/computermanager.h"
 #include "backend/computerseeker.h"
 #include "streaming/session.h"
@@ -60,6 +61,13 @@ public:
             if (m_State == StateInit) {
                 m_State = StateSeekComputer;
                 m_ComputerManager = event.computerManager;
+
+                if (rustDeskLoopbackPort() == 49000) {
+                    emit q->searchingComputer();
+                    // Do not push the stream view while QML is still activating this view.
+                    QTimer::singleShot(0, q, [this] { startRustDeskLoopback(); });
+                    break;
+                }
 
                 m_ComputerSeeker = new ComputerSeeker(m_ComputerManager, m_ComputerName, q);
                 q->connect(m_ComputerSeeker, &ComputerSeeker::computerFound,
@@ -138,6 +146,43 @@ public:
             }
             break;
         }
+    }
+
+    void startRustDeskLoopback()
+    {
+        Q_Q(Launcher);
+
+        auto fail = [this, q](const QString& message) {
+            m_State = StateFailure;
+            emit q->failed(message);
+            QCoreApplication::exit(1);
+        };
+
+        m_Computer = m_ComputerManager->isRustDeskLoopback()
+            ? m_ComputerManager->rustDeskLoopbackHost() : nullptr;
+        if (!m_Computer) {
+            fail(QObject::tr("Failed to connect to the local RustDesk streaming host."));
+            return;
+        }
+        if (m_Computer->pairState != NvComputer::PS_PAIRED) {
+            fail(QObject::tr("Pair the local RustDesk streaming host before streaming."));
+            return;
+        }
+
+        emit q->searchingApp();
+        const QString desktop = QStringLiteral("Desktop");
+        for (const NvApp& app : std::as_const(m_Computer->appList)) {
+            if (m_AppName == desktop && app.name == desktop) {
+                if (!isNotStreaming() && !isStreamingApp(app)) {
+                    fail(QObject::tr("The local RustDesk streaming host is busy."));
+                    return;
+                }
+                m_State = StateStartSession;
+                emit q->sessionCreated(app.name, new Session(m_Computer, app, m_Preferences));
+                return;
+            }
+        }
+        fail(QObject::tr("The local RustDesk streaming host did not provide Desktop."));
     }
 
     int getAppIndex() const

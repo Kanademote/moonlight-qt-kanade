@@ -1,4 +1,5 @@
 #include "nvcomputer.h"
+#include "cli/rustdeskloopback.h"
 #include "pairedcertificate.h"
 #include <Limelight.h>
 
@@ -17,6 +18,16 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <memory>
+
+static void checkRustDeskHttpEndpoint(const QUrl& url)
+{
+    const int base = rustDeskLoopbackPort();
+    if (base && (url.host() != QStringLiteral("127.0.0.1") || !url.userInfo().isEmpty() ||
+                 !((url.scheme() == QStringLiteral("http") && url.port() == base) ||
+                   (url.scheme() == QStringLiteral("https") && url.port() == base - 5)))) {
+        throw GfeHttpResponseException(-1, "Unexpected RustDesk loopback HTTP endpoint");
+    }
+}
 
 #define FAST_FAIL_TIMEOUT_MS 2000
 #define REQUEST_TIMEOUT_MS 5000
@@ -315,6 +326,13 @@ NvHTTP::startApp(QString verb,
     verifyResponseStatus(response);
 
     rtspSessionUrl = getXmlString(response, "sessionUrl0");
+    if (const int base = rustDeskLoopbackPort()) {
+        const QString endpoint = QStringLiteral("127.0.0.1:") + QString::number(base + 21);
+        if (rtspSessionUrl != QStringLiteral("rtspenc://") + endpoint &&
+            rtspSessionUrl != QStringLiteral("rtsp://") + endpoint) {
+            throw GfeHttpResponseException(-1, "Unexpected RustDesk loopback RTSP endpoint");
+        }
+    }
 }
 
 void
@@ -708,6 +726,7 @@ NvHTTP::openConnection(QUrl baseUrl,
                  "&clientname=" + clientname +
                  (!arguments.isNull() ? ("&" + arguments) : ""));
 
+    checkRustDeskHttpEndpoint(url);
     QNetworkRequest request(url);
 
     // Host-control endpoints must never forward credentials to another URL.
@@ -845,6 +864,7 @@ NvHTTP::openJsonConnection(QUrl baseUrl,
     QUrl url(baseUrl);
     url.setPath("/" + command);
 
+    checkRustDeskHttpEndpoint(url);
     QNetworkRequest request(url);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::ManualRedirectPolicy);

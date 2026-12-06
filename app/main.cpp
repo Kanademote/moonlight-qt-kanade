@@ -31,6 +31,7 @@
 // that might include SDL.h themselves.
 #define SDL_MAIN_HANDLED
 #include "SDL_compat.h"
+#include "cli/rustdeskloopback.h"
 
 #ifdef HAVE_FFMPEG
 #include "streaming/video/ffmpeg.h"
@@ -775,6 +776,14 @@ static bool styleQmlAvailable(const QString& style)
 
 int main(int argc, char *argv[])
 {
+    const bool loopbackCapabilitiesRequested = argc == 2 &&
+            QString::fromLocal8Bit(argv[1]) == QStringLiteral("--rustdesk-loopback-capabilities");
+    const int loopbackPreflight = rustDeskLoopbackPreflight(argc, argv);
+    if (loopbackPreflight != 0 || loopbackCapabilitiesRequested) {
+        return loopbackPreflight;
+    }
+
+    const bool rustDeskLoopbackMode = rustDeskLoopbackPort() != 0;
     SDL_SetMainReady();
 
     const QString startupApplicationDir = getStartupApplicationDir(argc > 0 ? argv[0] : nullptr);
@@ -785,17 +794,20 @@ int main(int argc, char *argv[])
     // Set these here to allow us to use the default QSettings constructor.
     // These also ensure that our cache directory is named correctly. As such,
     // it is critical that these be called before Path::initialize().
-    QCoreApplication::setOrganizationName("Moonlight Game Streaming Project");
-    QCoreApplication::setOrganizationDomain("moonlight-stream.com");
-    QCoreApplication::setApplicationName("Moonlight");
+    QCoreApplication::setOrganizationName(rustDeskLoopbackMode ? "RustDesk" : "Moonlight Game Streaming Project");
+    QCoreApplication::setOrganizationDomain(rustDeskLoopbackMode ? "rustdesk.com" : "moonlight-stream.com");
+    QCoreApplication::setApplicationName(rustDeskLoopbackMode ? "Moonlight-RustDesk-Loopback" : "Moonlight");
 
-    if (QFile(QDir(startupApplicationDir).filePath("portable.dat")).exists()) {
+    const bool portableMode = QFile(QDir(startupApplicationDir).filePath("portable.dat")).exists();
+    const QString isolatedPortableDir = QDir(startupApplicationDir).filePath("rustdesk-loopback");
+    if (portableMode) {
         QSettings::setDefaultFormat(QSettings::IniFormat);
-        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, startupApplicationDir);
-        QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, startupApplicationDir);
+        const QString profileRoot = rustDeskLoopbackMode ? isolatedPortableDir : startupApplicationDir;
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, profileRoot);
+        QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, profileRoot);
 
-        // Initialize paths for portable mode
-        Path::initialize(true, startupApplicationDir);
+        // Initialize the isolated cache, logs, and box art under the profile root.
+        Path::initialize(true, profileRoot);
     }
     else {
         // Initialize paths for standard installation
@@ -1209,6 +1221,9 @@ int main(int argc, char *argv[])
 
     GlobalCommandLineParser parser;
     GlobalCommandLineParser::ParseResult commandLineParserResult = parser.parse(app.arguments());
+    if (rustDeskLoopbackMode && commandLineParserResult == GlobalCommandLineParser::NormalStartRequested) {
+        return 2;
+    }
     if (parser.disableGamepadUiNavigation()) {
         // Normal launches do not run the stream parser. Apply the same temporary
         // override here so Moonlight.exe --disable-ui-gamepad reaches the UI.
@@ -1552,6 +1567,8 @@ int main(int argc, char *argv[])
     QQmlApplicationEngine engine;
     QString initialView;
     bool hasGUI = true;
+    CliPair::Launcher* rustDeskLoopbackPairLauncher = nullptr;
+    StreamingPreferences* rustDeskLoopbackPreferences = nullptr;
 
     switch (commandLineParserResult) {
     case GlobalCommandLineParser::NormalStartRequested:
@@ -1566,6 +1583,32 @@ int main(int argc, char *argv[])
             QString host    = streamParser.getHost();
             QString appName = streamParser.getAppName();
             auto launcher   = new CliStartStream::Launcher(host, appName, preferences, &app);
+            engine.rootContext()->setContextProperty("launcher", launcher);
+            break;
+        }
+    case GlobalCommandLineParser::RustDeskLoopbackStreamRequested:
+        {
+            initialView = "qrc:/gui/CliStartStreamSegue.qml";
+            rustDeskLoopbackPreferences = StreamingPreferences::get();
+            rustDeskLoopbackPreferences->width = 1280;
+            rustDeskLoopbackPreferences->height = 720;
+            rustDeskLoopbackPreferences->fps = 30;
+            rustDeskLoopbackPreferences->bitrateKbps = 8000;
+            rustDeskLoopbackPreferences->autoAdjustBitrate = false;
+            rustDeskLoopbackPreferences->enableSunshineAbr = false;
+            rustDeskLoopbackPreferences->enableMdns = false;
+            rustDeskLoopbackPreferences->detectNetworkBlocking = false;
+            rustDeskLoopbackPreferences->autoUpdateCheck = false;
+            rustDeskLoopbackPreferences->videoCodecConfig = StreamingPreferences::VCC_FORCE_H264;
+            rustDeskLoopbackPreferences->enableHdr = false;
+            rustDeskLoopbackPreferences->enableYUV444 = false;
+            rustDeskLoopbackPreferences->windowMode = StreamingPreferences::WM_WINDOWED;
+            rustDeskLoopbackPreferences->richPresence = false;
+            rustDeskLoopbackPreferences->usbForwardingEnabled = false;
+            rustDeskLoopbackPreferences->enableMicrophone = false;
+            rustDeskLoopbackPreferences->quitAppAfter = false;
+            const QString host = parser.rustDeskLoopbackHost();
+            auto launcher = new CliStartStream::Launcher(host, QStringLiteral("Desktop"), rustDeskLoopbackPreferences, &app);
             engine.rootContext()->setContextProperty("launcher", launcher);
             break;
         }
@@ -1585,6 +1628,21 @@ int main(int argc, char *argv[])
             pairParser.parse(app.arguments());
             auto launcher = new CliPair::Launcher(pairParser.getHost(), pairParser.getPredefinedPin(), &app);
             engine.rootContext()->setContextProperty("launcher", launcher);
+            break;
+        }
+    case GlobalCommandLineParser::RustDeskLoopbackPairRequested:
+        {
+            initialView = "qrc:/gui/CliPair.qml";
+            rustDeskLoopbackPreferences = StreamingPreferences::get();
+            rustDeskLoopbackPreferences->enableMdns = false;
+            rustDeskLoopbackPreferences->detectNetworkBlocking = false;
+            rustDeskLoopbackPreferences->autoUpdateCheck = false;
+            rustDeskLoopbackPreferences->richPresence = false;
+            rustDeskLoopbackPreferences->usbForwardingEnabled = false;
+            rustDeskLoopbackPreferences->enableMicrophone = false;
+            rustDeskLoopbackPreferences->quitAppAfter = false;
+            rustDeskLoopbackPairLauncher = new CliPair::Launcher(parser.rustDeskLoopbackHost(), QString(), &app);
+            engine.rootContext()->setContextProperty("launcher", rustDeskLoopbackPairLauncher);
             break;
         }
     case GlobalCommandLineParser::ListRequested:
@@ -1635,6 +1693,9 @@ int main(int argc, char *argv[])
     }
 
     int err = app.exec();
+    if (rustDeskLoopbackPairLauncher && err == 0 && !rustDeskLoopbackPairLauncher->succeeded()) {
+        err = 1;
+    }
 
     // Give worker tasks time to properly exit. Fixes PendingQuitTask
     // sometimes freezing and blocking process exit.

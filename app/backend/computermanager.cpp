@@ -3,9 +3,11 @@
 #include "nvcomputer.h"
 #include "nvhttp.h"
 #include "nvpairingmanager.h"
+#include "cli/rustdeskloopback.h"
 
 #include <Limelight.h>
 #include <QtEndian>
+#include <memory>
 
 #include <QThread>
 #include <QThreadPool>
@@ -162,11 +164,42 @@ private:
 
 ComputerManager::ComputerManager(StreamingPreferences* prefs)
     : m_Prefs(prefs),
+      m_RustDeskLoopback(rustDeskLoopbackPort() != 0),
       m_PollingRef(0),
       m_MdnsBrowser(nullptr),
       m_CompatFetcher(nullptr),
       m_NeedsDelayedFlush(false)
 {
+    if (m_RustDeskLoopback) {
+        // No discovery, ordinary hosts, wake-on-LAN, compatibility fetch, or polling in this role.
+        try {
+            const NvAddress address(QStringLiteral("127.0.0.1"), 49000);
+            const bool pairing = QCoreApplication::arguments().contains(QStringLiteral("pair"));
+            const QSslCertificate cert(pairing ? QByteArray() : QSettings().value("loopback/serverCert").toByteArray());
+            if (rustDeskLoopbackPort() != 49000 || (!pairing && cert.isNull())) {
+                return;
+            }
+            NvHTTP http(address, 48995, cert, true);
+            const QString serverInfo = http.getServerInfo(NvHTTP::NVLL_NONE, true);
+            if (NvHTTP::getXmlString(serverInfo, "LoopbackGameStream") != "1" ||
+                NvHTTP::getXmlString(serverInfo, "HttpsPort") != "48995") {
+                return;
+            }
+            auto host = std::make_unique<NvComputer>(http, serverInfo);
+            host->pinnedAddress = host->activeAddress = address;
+            host->localAddress = host->remoteAddress = host->ipv6Address = host->manualAddress = NvAddress();
+            if (!pairing) {
+                if (host->pairState != NvComputer::PS_PAIRED) {
+                    return;
+                }
+                host->updateAppList(http.getAppList());
+            }
+            m_RustDeskLoopbackHost = host.release();
+        } catch (const std::exception&) {
+            // The CLI reports an unavailable local receiver; never fall back to host discovery.
+        }
+        return;
+    }
     QSettings settings;
 
     // If there's a hosts backup copy, we must have failed to commit
@@ -204,6 +237,12 @@ ComputerManager::ComputerManager(StreamingPreferences* prefs)
 
 ComputerManager::~ComputerManager()
 {
+    if (m_RustDeskLoopback) {
+        delete m_RustDeskLoopbackHost;
+        m_RustDeskLoopbackHost = nullptr;
+        return;
+    }
+
     // Stop the delayed flush thread before acquiring the lock in write mode
     // to avoid deadlocking with a flush that needs the lock in read mode.
     {
@@ -362,6 +401,9 @@ QHostAddress ComputerManager::getBestGlobalAddressV6(QVector<QHostAddress> &addr
 
 void ComputerManager::startPolling()
 {
+    if (m_RustDeskLoopback) {
+        return;
+    }
     QWriteLocker lock(&m_Lock);
 
     if (++m_PollingRef > 1) {
@@ -463,6 +505,9 @@ void ComputerManager::handleMdnsServiceResolved(MdnsPendingComputer* computer,
 
 void ComputerManager::saveHost(NvComputer *computer)
 {
+    if (m_RustDeskLoopback) {
+        return;
+    }
     // If no serializable properties changed, don't bother saving hosts
     QMutexLocker lock(&m_DelayedFlushMutex);
     QReadLocker computerLock(&computer->lock);
@@ -621,7 +666,17 @@ private:
                break;
            case NvPairingManager::PairState::PAIRED:
                // Persist the newly pinned server certificate for this host
-               m_ComputerManager->saveHost(m_Computer);
+               if (m_ComputerManager->isRustDeskLoopback()) {
+                   QSettings settings;
+                   settings.setValue("loopback/serverCert", m_Computer->serverCert.toPem());
+                   settings.sync();
+                   if (settings.status() != QSettings::NoError) {
+                       emit pairingCompleted(m_Computer, tr("Cannot save the local receiver certificate."));
+                       break;
+                   }
+               } else {
+                   m_ComputerManager->saveHost(m_Computer);
+               }
 
                emit pairingCompleted(m_Computer, nullptr);
                break;
@@ -706,6 +761,9 @@ void ComputerManager::quitRunningApp(NvComputer* computer)
 
 void ComputerManager::stopPollingAsync()
 {
+    if (m_RustDeskLoopback) {
+        return;
+    }
     QWriteLocker lock(&m_Lock);
 
     Q_ASSERT(m_PollingRef > 0);
@@ -1003,6 +1061,9 @@ private:
 
 void ComputerManager::addNewHost(NvAddress address, bool mdns, QString name, NvAddress mdnsIpv6Address)
 {
+    if (m_RustDeskLoopback) {
+        return;
+    }
     // Punt to a worker thread to avoid stalling the
     // UI while waiting for serverinfo query to complete
     PendingAddTask* addTask = new PendingAddTask(this, name, address, mdnsIpv6Address, mdns);
